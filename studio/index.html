@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EX-9 — Subscription Exit Planner</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #0a7d4f; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 1080px; padding: 20px; line-height: 1.45; }
+  header h1 { margin: 0 0 4px; font-size: 26px; }
+  header p { margin: 0 0 18px; opacity: .75; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  section { border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  h2 { margin-top: 0; font-size: 17px; }
+  input, select, button { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .row input[type="search"] { flex: 1; min-width: 160px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+  .card b { font-size: 15px; }
+  .muted { opacity: .72; font-size: 13px; }
+  .trap { font-size: 13px; }
+  .diff { float: right; letter-spacing: 2px; }
+  a { color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td, th { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); }
+  .totals { font-size: 18px; margin: 10px 0; }
+  .warn { color: #c0392b; font-weight: 600; }
+  pre { white-space: pre-wrap; border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 13px; max-height: 420px; overflow: auto; }
+  form .row input, form .row select { flex: 1; min-width: 90px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>EX-9 — Subscription Exit Planner</h1>
+  <p>Direct cancel links, honest cost audit, renewal reminders. Everything stays on this machine.</p>
+</header>
+
+<div class="grid">
+  <section>
+    <h2>Cancel directory</h2>
+    <div class="row">
+      <input type="search" id="q" placeholder="Search service, category, keyword…">
+      <select id="cat"><option value="">All categories</option></select>
+    </div>
+    <div id="catalog"></div>
+  </section>
+
+  <section>
+    <h2>Your subscriptions</h2>
+    <form id="add">
+      <div class="row">
+        <input name="name" placeholder="Name" required>
+        <input name="amount" type="number" step="0.01" min="0" placeholder="Amount" required>
+        <select name="cycle">
+          <option>monthly</option><option>yearly</option><option>quarterly</option>
+          <option>weekly</option><option>semiannual</option><option>biennial</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="muted">Start / last renewal <input name="start" type="date" required></label>
+        <input name="usedDaysAgo" type="number" min="0" placeholder="Days since last used">
+        <button class="primary" type="submit">Add</button>
+      </div>
+    </form>
+    <div class="totals" id="totals"></div>
+    <table><thead><tr><th>Name</th><th>/month</th><th>Renews</th><th>Verdict</th><th></th></tr></thead>
+    <tbody id="rows"></tbody></table>
+    <div class="row" style="margin-top:12px">
+      <button id="ics">Download renewal reminders (.ics)</button>
+      <button id="clear">Clear all</button>
+    </div>
+    <h2 style="margin-top:20px">Exit plan</h2>
+    <pre id="plan">Pick “Exit plan” on any service in the directory.</pre>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let subs = JSON.parse(localStorage.getItem('ex9-subs') || '[]');
+
+async function loadCatalog() {
+  const params = new URLSearchParams({ q: $('q').value });
+  if ($('cat').value) params.set('category', $('cat').value);
+  const data = await (await fetch('/api/catalog?' + params)).json();
+  if ($('cat').options.length === 1) {
+    for (const c of data.categories) $('cat').add(new Option(c, c));
+  }
+  $('catalog').innerHTML = data.services.map((s) => `
+    <div class="card">
+      <span class="diff" title="difficulty ${s.difficulty}/3">${'●'.repeat(s.difficulty)}${'○'.repeat(3 - s.difficulty)}</span>
+      <b>${s.name}</b> <span class="muted">${s.category}</span><br>
+      <a href="${s.url}" target="_blank" rel="noopener">${s.url}</a><br>
+      <span class="muted">${s.path}</span>
+      <div class="trap">⚠ ${s.trap}</div>
+      <div class="muted">Cheaper: ${s.downgrade}</div>
+      <button data-plan="${s.id}">Exit plan</button>
+    </div>`).join('') || '<p class="muted">No matches.</p>';
+  document.querySelectorAll('[data-plan]').forEach((b) => b.onclick = async () => {
+    $('plan').textContent = await (await fetch('/api/plan?service=' + b.dataset.plan)).text();
+    $('plan').scrollIntoView({ behavior: 'smooth' });
+  });
+}
+
+async function refreshAudit() {
+  localStorage.setItem('ex9-subs', JSON.stringify(subs));
+  const report = await (await fetch('/api/audit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ subscriptions: subs }),
+  })).json();
+  $('totals').innerHTML = subs.length
+    ? `<b>${report.monthlyTotal}/month</b> · ${report.yearlyTotal}/year` +
+      (report.potentialYearlySaving ? `<br><span class="warn">Unused 30+ days: save up to ${report.potentialYearlySaving}/year by cancelling</span>` : '')
+    : '<span class="muted">Add a subscription to see totals.</span>';
+  $('rows').innerHTML = report.rows.map((r, i) => `<tr>
+    <td>${r.name}</td><td>${r.monthly}</td><td>${r.nextRenewal || '—'}${r.daysLeft !== null ? ` (${r.daysLeft}d)` : ''}</td>
+    <td>${r.verdict}</td><td><button data-del="${r.name}">✕</button></td></tr>`).join('');
+  document.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => {
+    subs = subs.filter((s) => s.name !== b.dataset.del); refreshAudit();
+  });
+}
+
+$('q').oninput = loadCatalog;
+$('cat').onchange = loadCatalog;
+$('add').onsubmit = (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const sub = { name: f.get('name'), amount: Number(f.get('amount')), cycle: f.get('cycle'), start: f.get('start') };
+  const used = f.get('usedDaysAgo');
+  if (used !== '') sub.usedDaysAgo = Number(used);
+  subs.push(sub); e.target.reset(); refreshAudit();
+};
+$('clear').onclick = () => { subs = []; refreshAudit(); };
+$('ics').onclick = async () => {
+  const text = await (await fetch('/api/ics', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ subscriptions: subs, leadDays: 3 }),
+  })).text();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/calendar' }));
+  a.download = 'ex9-renewals.ics'; a.click();
+};
+loadCatalog(); refreshAudit();
+</script>
+</body>
+</html>
